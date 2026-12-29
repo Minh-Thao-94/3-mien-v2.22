@@ -62,8 +62,15 @@ async function handleFetchData() {
 
       for (let tbl of tables) {
         let t = tbl.textContent.toLowerCase();
-        if (t.includes("đặc biệt") || t.includes("giải đb") || t.includes("g.đb") || (t.includes("g.8") && t.includes("đb"))) {
-          if (t.includes("đầu") && t.includes("đuôi")) continue;
+        // Bỏ qua bảng thống kê tiền thưởng hoặc bảng chỉ có Đầu - Đuôi (không có giải 1/giải 7)
+        if (t.includes("tiền thưởng") || t.includes("sl giải")) continue;
+        if (t.includes("đầu") && t.includes("đuôi") && !t.includes("g.1") && !t.includes("giải nhất") && !t.includes("g1")) continue;
+
+        // Nhận diện bảng kết quả cho cả 3 miền (bổ sung G.7 / G7 / Giải bảy / G.1 cho Miền Bắc)
+        let hasDB = t.includes("đặc biệt") || t.includes("giải đb") || t.includes("g.đb") || t.includes("đb");
+        let hasOtherPrize = t.includes("g.8") || t.includes("g.7") || t.includes("g7") || t.includes("giải bảy") || t.includes("g.1") || t.includes("giải nhất");
+
+        if (hasDB && hasOtherPrize) {
           targetTable = tbl;
           break;
         }
