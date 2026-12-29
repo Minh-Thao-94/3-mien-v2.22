@@ -504,15 +504,44 @@ function runDynamicAnalysis() {
     if (!aiBox) {
       aiBox = document.createElement("div");
       aiBox.id = "geminiAiBox";
-      aiBox.style.cssText = "margin-top:18px; padding:14px; border-radius:8px; background:#f8fafc; border:2px solid #8b5cf6;";
+      aiBox.style.cssText = "margin-top:22px; padding:22px; border-radius:12px; background:#ffffff; border:3px solid #7c3aed; box-shadow:0 8px 24px rgba(0,0,0,0.25);";
       document.getElementById("predictSection").appendChild(aiBox);
     }
     aiBox.innerHTML = `
-      <button id="btnAskGemini" style="width:100%; padding:12px; background:#7c3aed; color:#fff; font-weight:bold; border:none; border-radius:6px; cursor:pointer; font-size:1rem;">
-        🤖 PHÂN TÍCH ĐA CHIỀU BẰNG GEMINI AI ${ML_SCORES ? '(Đã gộp ML Python)' : ''}
+      <button id="btnAskGemini" style="width:100%; padding:16px; background:linear-gradient(90deg, #6d28d9, #9333ea); color:#fff; font-weight:800; border:none; border-radius:8px; cursor:pointer; font-size:1.25rem; letter-spacing:0.5px;">
+        🤖 TỔNG HỢP PHẢN BIỆN & CHỐT SỐ GEMINI AI ${ML_SCORES ? '(Đã gộp ML Python)' : ''}
       </button>
-      <div id="geminiOutput" style="margin-top:12px; white-space:pre-wrap; line-height:1.6; color:#1e293b; font-size:0.95rem;"></div>
+      <div id="geminiOutput" style="margin-top:18px; line-height:1.8; color:#0f172a; font-size:1.2rem; text-align:left;"></div>
     `;
+
+    const formatAiText = (text) => text
+      .replace(/^### (.*$)/gim, '<h3 style="color:#6d28d9; font-size:1.35rem; margin:18px 0 10px; padding-bottom:6px; border-bottom:2px solid #e9d5ff;">$1</h3>')
+      .replace(/\*\*(.*?)\*\*/g, '<strong style="color:#b91c1c;">$1</strong>')
+      .replace(/^\* (.*$)/gim, '<div style="margin:6px 0 6px 14px;">• $1</div>')
+      .replace(/^- (.*$)/gim, '<div style="margin:6px 0 6px 14px;">• $1</div>')
+      .replace(/\n/g, '<br>');
+
+    document.getElementById("btnAskGemini").onclick = async () => {
+      const out = document.getElementById("geminiOutput");
+      out.innerHTML = `<div style="text-align:center; padding:15px; color:#6d28d9; font-weight:bold;">⏳ Gemini AI đang phản biện đa chiều và chốt bộ số...</div>`;
+      try {
+        const payload = {
+          region: document.getElementById("regionSelect").value.toUpperCase(),
+          date: document.getElementById("predictTitle")?.textContent || "",
+          backtest: `Top 3 Lô: ${hitLoTop3}/${btDays}, Dàn 36 Đề: ${hitDe36}/${btDays}`,
+          topLo: sortedLo.slice(0, 15).map(x => `${x.num}(${x.score}đ)`),
+          topDe: sortedDe.slice(0, 20).map(x => `${x.num}(${x.score}đ)`)
+        };
+        const res = await fetch(GAS_GEMINI_URL, {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        out.innerHTML = data.ok ? formatAiText(data.analysis) : `<div style="color:#b91c1c; font-weight:bold;">⚠️ Lỗi AI: ${data.error}</div>`;
+      } catch (e) {
+        out.innerHTML = `<div style="color:#b91c1c; font-weight:bold;">⚠️ Không kết nối được Gemini: ${e.message}</div>`;
+      }
+    };
 
     document.getElementById("btnAskGemini").onclick = async () => {
       const out = document.getElementById("geminiOutput");
