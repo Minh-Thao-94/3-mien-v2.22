@@ -499,31 +499,35 @@ function runDynamicAnalysis() {
     document.getElementById("cang3DeBox").innerHTML = renderCang(finalCang3);
     document.getElementById("cang4DeBox").innerHTML = renderCang(finalCang4);
 
-    // KHU VỰC NÚT BẤM & PHÂN TÍCH ĐA CHIỀU GEMINI AI
+// KHU VỰC NÚT BẤM & PHÂN TÍCH ĐA CHIỀU GEMINI AI
     let aiBox = document.getElementById("geminiAiBox");
     if (!aiBox) {
       aiBox = document.createElement("div");
       aiBox.id = "geminiAiBox";
-      aiBox.style.cssText = "margin-top:22px; padding:22px; border-radius:12px; background:#ffffff; border:3px solid #7c3aed; box-shadow:0 8px 24px rgba(0,0,0,0.25);";
+      aiBox.style.cssText = "margin-top:24px; padding:24px; border-radius:12px; background:#ffffff; border:3px solid #7c3aed; box-shadow:0 8px 24px rgba(0,0,0,0.25);";
       document.getElementById("predictSection").appendChild(aiBox);
     }
     aiBox.innerHTML = `
-      <button id="btnAskGemini" style="width:100%; padding:16px; background:linear-gradient(90deg, #6d28d9, #9333ea); color:#fff; font-weight:800; border:none; border-radius:8px; cursor:pointer; font-size:1.25rem; letter-spacing:0.5px;">
+      <button id="btnAskGemini" style="width:100%; padding:16px; background:linear-gradient(90deg, #6d28d9, #9333ea); color:#fff; font-weight:800; border:none; border-radius:8px; cursor:pointer; font-size:22px; letter-spacing:0.5px;">
         🤖 TỔNG HỢP PHẢN BIỆN & CHỐT SỐ GEMINI AI ${ML_SCORES ? '(Đã gộp ML Python)' : ''}
       </button>
-      <div id="geminiOutput" style="margin-top:18px; line-height:1.8; color:#0f172a; font-size:1.2rem; text-align:left;"></div>
+      <div id="geminiOutput" style="margin-top:20px; line-height:1.9; color:#0f172a; font-size:21px; text-align:left;"></div>
     `;
 
     const formatAiText = (text) => text
-      .replace(/^### (.*$)/gim, '<h3 style="color:#6d28d9; font-size:1.35rem; margin:18px 0 10px; padding-bottom:6px; border-bottom:2px solid #e9d5ff;">$1</h3>')
-      .replace(/\*\*(.*?)\*\*/g, '<strong style="color:#b91c1c;">$1</strong>')
-      .replace(/^\* (.*$)/gim, '<div style="margin:6px 0 6px 14px;">• $1</div>')
-      .replace(/^- (.*$)/gim, '<div style="margin:6px 0 6px 14px;">• $1</div>')
-      .replace(/\n/g, '<br>');
+      .replace(/\r\n/g, '\n')
+      .replace(/^---$/gim, '<hr style="border:0; border-top:2px dashed #cbd5e1; margin:18px 0;">')
+      .replace(/^###\s*(.*$)/gim, '<h3 style="color:#6d28d9; font-size:24px; font-weight:800; margin:20px 0 12px; padding-bottom:6px; border-bottom:2px solid #e9d5ff;">$1</h3>')
+      .replace(/\*\*(.*?)\*\*/g, '<strong style="color:#1e293b;">$1</strong>')
+      .replace(/\*(.*?)\*/g, '<em style="color:#475569; font-weight:600;">$1</em>')
+      .replace(/(^|\n)\s*[-•]\s+/g, '$1<br>• ')
+      .replace(/\b(\d{2})\b/g, '<span style="color:#dc2626; font-weight:900; background:#fee2e2; padding:2px 6px; border-radius:5px;">$1</span>')
+      .replace(/\n+/g, '<br>')
+      .replace(/(<br>\s*){3,}/g, '<br><br>');
 
     document.getElementById("btnAskGemini").onclick = async () => {
       const out = document.getElementById("geminiOutput");
-      out.innerHTML = `<div style="text-align:center; padding:15px; color:#6d28d9; font-weight:bold;">⏳ Gemini AI đang phản biện đa chiều và chốt bộ số...</div>`;
+      out.innerHTML = `<div style="text-align:center; padding:18px; color:#6d28d9; font-weight:bold; font-size:22px;">⏳ Gemini AI đang phản biện đa chiều và chốt bộ số...</div>`;
       try {
         const payload = {
           region: document.getElementById("regionSelect").value.toUpperCase(),
