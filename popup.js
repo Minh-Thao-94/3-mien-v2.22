@@ -543,28 +543,7 @@ function runDynamicAnalysis() {
       }
     };
 
-    document.getElementById("btnAskGemini").onclick = async () => {
-      const out = document.getElementById("geminiOutput");
-      out.innerHTML = "⏳ Gemini AI đang tổng hợp và phản biện đa chiều...";
-      try {
-        const payload = {
-          region: document.getElementById("regionSelect").value.toUpperCase(),
-          date: document.getElementById("predictTitle")?.textContent || "",
-          backtest: `Top 3 Lô: ${hitLoTop3}/${btDays}, Dàn 36 Đề: ${hitDe36}/${btDays}`,
-          topLo: sortedLo.slice(0, 15).map(x => `${x.num}(${x.score}đ)`),
-          topDe: sortedDe.slice(0, 20).map(x => `${x.num}(${x.score}đ)`)
-        };
-        const res = await fetch(GAS_GEMINI_URL, {
-          method: "POST",
-          body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        out.innerHTML = data.ok ? data.analysis : `⚠️ Lỗi AI: ${data.error}`;
-      } catch (e) {
-        out.innerHTML = `⚠️ Không kết nối được Gemini: ${e.message}`;
-      }
-    };
-
+   
   } catch (error) {
     document.getElementById("predictSection").innerHTML = `
       <div style="padding:20px; background:#fee2e2; color:#991b1b; border-radius:8px; font-weight:bold; border:2px solid #fca5a5;">
