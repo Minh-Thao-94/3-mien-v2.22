@@ -219,4 +219,285 @@ function computeEnsembleForOffset(history, offset = 0) {
     if (day.prizes) day.prizes.forEach(p => { if (p && p.length >= 2) wSet.add(p.slice(-2)); });
     return wSet;
   });
-  const deByDay = subHist.map(day => (day.prizes && day.prizes[0] && day.prizes
+  const deByDay = subHist.map(day => (day.prizes && day.prizes[0] && day.prizes[0].length >= 2) ? day.prizes[0].slice(-2) : "");
+
+  // Các từ điển điểm thành phần riêng biệt để chuẩn hóa Z-Score
+  let sLo_Decay = initDict(), sLo_CoOccur = initDict(), sLo_NB = initDict(), sLo_Gap = initDict(), sLo_Bridge = initDict();
+  let sDe_Decay = initDict(), sDe_Markov = initDict(), sDe_Intersect = initDict(), sDe_Classic = initDict();
+
+  // 1. TIME-DECAY (EWMA)
+  let headFreq = Array(10).fill(0), tailFreq = Array(10).fill(0);
+  subHist.forEach((day, d) => {
+    let w = Math.exp(-0.06 * d);
+    if (day.prizes) day.prizes.forEach(p => {
+      if (p && p.length >= 2) {
+        let pair = p.slice(-2);
+        headFreq[parseInt(pair[0])] += w;
+        tailFreq[parseInt(pair[1])] += w;
+      }
+    });
+  });
+  for (let i = 0; i < 100; i++) {
+    let nStr = i.toString().padStart(2, '0');
+    let val = headFreq[parseInt(nStr[0])] + tailFreq[parseInt(nStr[1])];
+    sLo_Decay[nStr] = val;
+    sDe_Decay[nStr] = val;
+  }
+
+  // 2. MA TRẬN ĐỒNG XUẤT HIỆN (CO-OCCURRENCE 100x100)
+  let countA = {}, coHits = {};
+  for (let d = 1; d < subHist.length; d++) {
+    winningPairsByDay[d].forEach(a => {
+      countA[a] = (countA[a] || 0) + 1;
+      if (!coHits[a]) coHits[a] = {};
+      winningPairsByDay[d - 1].forEach(b => {
+        coHits[a][b] = (coHits[a][b] || 0) + 1;
+      });
+    });
+  }
+  winningPairsByDay[0].forEach(a => {
+    if (coHits[a] && countA[a]) {
+      for (let b in coHits[a]) {
+        sLo_CoOccur[b] += coHits[a][b] / (countA[a] + 2);
+      }
+    }
+  });
+
+  // 3. PHÂN LOẠI NAIVE BAYES THEO ĐẶC TRƯNG (Lô rơi, Tần suất 7 ngày, Độ gan)
+  let hitStats = { total: 1, f1: [1, 1], f2: [1, 1, 1], f3: [1, 1, 1] };
+  let missStats = { total: 1, f1: [1, 1], f2: [1, 1, 1], f3: [1, 1, 1] };
+
+  const getFeatures = (nStr, dayIdx) => {
+    let f1 = winningPairsByDay[dayIdx].has(nStr) ? 1 : 0;
+    let freq7 = 0;
+    for (let k = dayIdx; k < Math.min(dayIdx + 7, subHist.length); k++) {
+      if (winningPairsByDay[k].has(nStr)) freq7++;
+    }
+    let f2 = freq7 === 0 ? 0 : (freq7 <= 2 ? 1 : 2);
+    let gap = 15;
+    for (let k = dayIdx; k < Math.min(dayIdx + 15, subHist.length); k++) {
+      if (winningPairsByDay[k].has(nStr)) { gap = k - dayIdx; break; }
+    }
+    let f3 = gap <= 3 ? 0 : (gap <= 10 ? 1 : 2);
+    return [f1, f2, f3];
+  };
+
+  let trainLimit = Math.min(subHist.length - 8, 45);
+  for (let d = 1; d < trainLimit; d++) {
+    for (let i = 0; i < 100; i++) {
+      let nStr = i.toString().padStart(2, '0');
+      let [f1, f2, f3] = getFeatures(nStr, d);
+      let st = winningPairsByDay[d - 1].has(nStr) ? hitStats : missStats;
+      st.total++; st.f1[f1]++; st.f2[f2]++; st.f3[f3]++;
+    }
+  }
+  for (let i = 0; i < 100; i++) {
+    let nStr = i.toString().padStart(2, '0');
+    let [f1, f2, f3] = getFeatures(nStr, 0);
+    let pHit = (hitStats.f1[f1] / hitStats.total) * (hitStats.f2[f2] / hitStats.total) * (hitStats.f3[f3] / hitStats.total);
+    let pMiss = (missStats.f1[f1] / missStats.total) * (missStats.f2[f2] / missStats.total) * (missStats.f3[f3] / missStats.total);
+    sLo_NB[nStr] = pHit / (pHit + pMiss + 1e-9);
+  }
+
+  // 4. PHÂN TÍCH LÔ GAN & NHỊP RƠI (GAP ANALYSIS)
+  for (let i = 0; i < 100; i++) {
+    let nStr = i.toString().padStart(2, '0');
+    let appearDays = [];
+    for (let d = 0; d < subHist.length; d++) if (winningPairsByDay[d].has(nStr)) appearDays.push(d);
+    let currentGap = appearDays.length > 0 ? appearDays[0] : subHist.length;
+    let avgGap = appearDays.length >= 2 ? (appearDays[appearDays.length - 1] - appearDays[0]) / (appearDays.length - 1) : 0;
+    if (currentGap >= 15) sLo_Gap[nStr] = -2;
+    else if (avgGap > 0 && Math.abs(currentGap - avgGap) <= 1.2) sLo_Gap[nStr] = 2;
+  }
+
+  // 5. GIAO THOA CHẠM – TỔNG – BỘ CHO ĐẶC BIỆT (30 NGÀY)
+  let touchScore = Array(10).fill(0), sumScore = Array(10).fill(0), boScore = {};
+  let limitDe = Math.min(30, subHist.length);
+  for (let d = 0; d < limitDe; d++) {
+    let de = deByDay[d];
+    if (!de) continue;
+    let w = Math.exp(-0.08 * d);
+    touchScore[parseInt(de[0])] += w;
+    if (de[1] !== de[0]) touchScore[parseInt(de[1])] += w;
+    sumScore[getSum(de)] += w;
+    let bo = getBo(de);
+    boScore[bo] = (boScore[bo] || 0) + w;
+  }
+  let topTouches = new Set([...touchScore.keys()].sort((a, b) => touchScore[b] - touchScore[a]).slice(0, 4));
+  let topSums = new Set([...sumScore.keys()].sort((a, b) => sumScore[b] - sumScore[a]).slice(0, 4));
+
+  for (let i = 0; i < 100; i++) {
+    let nStr = i.toString().padStart(2, '0');
+    let d1 = parseInt(nStr[0]), d2 = parseInt(nStr[1]), sm = getSum(nStr), bo = getBo(nStr);
+    let base = touchScore[d1] + touchScore[d2] + sumScore[sm] * 1.5 + (boScore[bo] || 0) * 1.2;
+    if ((topTouches.has(d1) || topTouches.has(d2)) && topSums.has(sm)) base += 3.0; // Thưởng vùng giao thoa
+    sDe_Intersect[nStr] = base;
+  }
+
+  // 6. BẠC NHỚ MARKOV + BÓNG + CẦU GHÉP + PASCAL/MA TRẬN
+  let deT0 = deByDay[0], sumT0 = deT0 ? getSum(deT0) : -1;
+  if (deT0.length === 2) {
+    for (let d = 1; d < subHist.length; d++) {
+      let pastDe = deByDay[d];
+      if (!pastDe) continue;
+      if (pastDe === deT0 && deByDay[d - 1]) sDe_Markov[deByDay[d - 1]] += 5;
+      else if (getSum(pastDe) === sumT0 && deByDay[d - 1]) sDe_Markov[deByDay[d - 1]] += 1.5;
+    }
+    sDe_Classic[getBong(deT0, 'duong')] += 4;
+    sDe_Classic[getBong(deT0, 'am')] += 3;
+    sDe_Classic[deT0.split('').reverse().join('')] += 2;
+    for (let i = 0; i < 100; i++) {
+      let nStr = i.toString().padStart(2, '0');
+      if (getSum(nStr) === sumT0 && nStr !== deT0) sDe_Classic[nStr] += 1.2;
+    }
+  }
+
+  let numPrizes = subHist[0].prizes ? subHist[0].prizes.length : 0;
+  for (let i = 0; i < numPrizes - 1; i++) {
+    let streakP = 0, streakM = 0;
+    for (let d = 1; d < Math.min(15, subHist.length); d++) {
+      let pA = subHist[d].prizes[i], pB = subHist[d].prizes[i + 1];
+      if (!pA || !pB) break;
+      let predP = computePascal(pA.toString() + pB.toString());
+      if (winningPairsByDay[d - 1].has(predP) || winningPairsByDay[d - 1].has(predP.split('').reverse().join(''))) streakP++; else break;
+    }
+    for (let d = 1; d < Math.min(15, subHist.length); d++) {
+      let pA = subHist[d].prizes[i], pB = subHist[d].prizes[i + 1];
+      if (!pA || !pB) break;
+      let predM = computeMatrix(pA.toString(), pB.toString());
+      if (winningPairsByDay[d - 1].has(predM) || winningPairsByDay[d - 1].has(predM.split('').reverse().join(''))) streakM++; else break;
+    }
+    let pA_T0 = (subHist[0].prizes[i] || "").toString(), pB_T0 = (subHist[0].prizes[i + 1] || "").toString();
+    if (streakP >= 2) sDe_Classic[computePascal(pA_T0 + pB_T0)] += streakP;
+    if (streakM >= 2) {
+      let predM = computeMatrix(pA_T0, pB_T0);
+      sLo_Bridge[predM] += streakM * 2;
+      sLo_Bridge[predM.split('').reverse().join('')] += streakM;
+    }
+  }
+
+  // 7. CHUẨN HÓA Z-SCORE & GỘP ENSEMBLE STACKING
+  let zLo1 = toZScore(sLo_Decay), zLo2 = toZScore(sLo_CoOccur), zLo3 = toZScore(sLo_NB), zLo4 = toZScore(sLo_Gap), zLo5 = toZScore(sLo_Bridge);
+  let zDe1 = toZScore(sDe_Decay), zDe2 = toZScore(sDe_Markov), zDe3 = toZScore(sDe_Intersect), zDe4 = toZScore(sDe_Classic);
+
+  let finalLo = {}, finalDe = {};
+  for (let i = 0; i < 100; i++) {
+    let k = i.toString().padStart(2, '0');
+    finalLo[k] = 0.25 * zLo1[k] + 0.25 * zLo2[k] + 0.20 * zLo3[k] + 0.15 * zLo4[k] + 0.15 * zLo5[k];
+    finalDe[k] = 0.15 * zDe1[k] + 0.25 * zDe2[k] + 0.35 * zDe3[k] + 0.25 * zDe4[k];
+  }
+
+  return { sortedLo: normalizeScores(finalLo), sortedDe: normalizeScores(finalDe) };
+}
+
+function runDynamicAnalysis() {
+  try {
+    const history = REAL_DATA.history;
+    if (!history || history.length < 15) {
+      document.getElementById("predictSection").innerHTML = `<div class="loading-msg" style="color:red;">⚠️ Cần ít nhất 15 ngày dữ liệu để chạy thuật toán ML.</div>`;
+      return;
+    }
+
+    // CHẠY BACKTEST 7 NGÀY GẦN NHẤT ĐỂ KIỂM CHỨNG THỰC TẾ
+    let btDays = Math.min(7, history.length - 10);
+    let hitLoTop3 = 0, hitDe36 = 0, hitDe64 = 0;
+    for (let d = 1; d <= btDays; d++) {
+      let btRes = computeEnsembleForOffset(history, d);
+      let actualLoSet = new Set(history[d - 1].prizes.filter(p => p && p.length >= 2).map(p => p.slice(-2)));
+      let actualDe = (history[d - 1].prizes[0] || "").slice(-2);
+
+      let top3Lo = btRes.sortedLo.slice(0, 3).map(x => x.num);
+      if (top3Lo.some(n => actualLoSet.has(n))) hitLoTop3++;
+      if (btRes.sortedDe.slice(0, 36).some(x => x.num === actualDe)) hitDe36++;
+      if (btRes.sortedDe.slice(0, 64).some(x => x.num === actualDe)) hitDe64++;
+    }
+
+    // Hiển thị thanh thống kê Backtest ngay dưới tiêu đề dự đoán
+    let btBox = document.getElementById("backtestStatsBox");
+    if (!btBox) {
+      btBox = document.createElement("div");
+      btBox.id = "backtestStatsBox";
+      btBox.style.cssText = "text-align:center; padding:10px 14px; margin-bottom:15px; border-radius:6px; background:rgba(255,255,255,0.95); border:1px solid #cbd5e1; color:#1e293b; font-size:1.05rem; font-weight:700; display:flex; flex-wrap:wrap; justify-content:center; gap:18px;";
+      let titleEl = document.getElementById("predictTitle");
+      if (titleEl) titleEl.insertAdjacentElement("afterend", btBox);
+    }
+    btBox.innerHTML = `
+      <span style="color:#6b21a8;">📈 KIỂM CHỨNG ${btDays} NGÀY QUA:</span>
+      <span>Top 3 Lô: <b style="color:#1e3a8a;">${hitLoTop3}/${btDays} ngày</b></span>
+      <span>Dàn 36 Đề: <b style="color:#047857;">${hitDe36}/${btDays} ngày</b></span>
+      <span>Dàn 64 Đề: <b style="color:#c92a2a;">${hitDe64}/${btDays} ngày</b></span>
+    `;
+
+    // CHẠY DỰ ĐOÁN CHÍNH THỨC CHO NGÀY MAI (offset = 0)
+    const { sortedLo, sortedDe } = computeEnsembleForOffset(history, 0);
+
+    const getScoreHtml = (item, badgeClass) => `
+      <div class="score-group">
+        <span class="${badgeClass}">${item.num}</span>
+        <span class="pts">${item.score} ⭐</span>
+      </div>`;
+    const getSimpleBadge = (num) => `<span class="badge-normal">${num}</span>`;
+
+    document.getElementById("top1LoBox").innerHTML = getScoreHtml(sortedLo[0], 'badge-top1');
+    document.getElementById("top23LoBox").innerHTML = getScoreHtml(sortedLo[1], 'badge-top2') + getScoreHtml(sortedLo[2], 'badge-top2');
+    document.getElementById("top1DeBox").innerHTML = getScoreHtml(sortedDe[0], 'badge-top1');
+    document.getElementById("top23DeBox").innerHTML = getScoreHtml(sortedDe[1], 'badge-top2') + getScoreHtml(sortedDe[2], 'badge-top2');
+
+    [4, 10, 20, 36, 48, 52, 64].forEach(size => {
+      let dan = sortedDe.slice(0, size).map(x => x.num).sort();
+      let el = document.getElementById(`dan${size}DeBox`);
+      if (el) el.innerHTML = dan.map(getSimpleBadge).join(' ');
+    });
+
+    // Tạo 3 càng & 4 càng
+    let gdbT0 = (history[0].prizes[0] || "00000").toString().padStart(5, '0');
+    let g1T0 = (history[0].prizes[1] || "00000").toString().padStart(5, '0');
+
+    let tapHop3Cang = Array.from(new Set([gdbT0[2], g1T0[2], gdbT0[3], g1T0[3]])).filter(Boolean);
+    let fallback3 = ['1', '3', '5', '7', '9'];
+    while (tapHop3Cang.length < 4) tapHop3Cang = Array.from(new Set([...tapHop3Cang, fallback3.pop()]));
+    let finalCang3 = tapHop3Cang.slice(0, 5).sort();
+
+    let tapHop4Cang = Array.from(new Set([gdbT0[1], g1T0[1], gdbT0[0], g1T0[0]])).filter(Boolean);
+    let fallback4 = ['2', '4', '6', '8', '0'];
+    while (tapHop4Cang.length < 4) tapHop4Cang = Array.from(new Set([...tapHop4Cang, fallback4.pop()]));
+    let finalCang4 = tapHop4Cang.slice(0, 4).sort();
+
+    let renderCang = (arr) => arr.map(c => `<span class="badge-cang">${c}</span>`).join(' ');
+    document.getElementById("cang3LoBox").innerHTML = renderCang(finalCang3);
+    document.getElementById("cang4LoBox").innerHTML = renderCang(finalCang4);
+    document.getElementById("cang3DeBox").innerHTML = renderCang(finalCang3);
+    document.getElementById("cang4DeBox").innerHTML = renderCang(finalCang4);
+
+  } catch (error) {
+    document.getElementById("predictSection").innerHTML = `
+      <div style="padding:20px; background:#fee2e2; color:#991b1b; border-radius:8px; font-weight:bold; border:2px solid #fca5a5;">
+        ⚠️ LỖI THUẬT TOÁN: ${error.message}
+      </div>`;
+  }
+}
+
+function handlePredictions() {
+  if (REAL_DATA.history.length === 0) {
+    alert("Chưa có dữ liệu! Vui lòng bấm 'Quét Dữ Liệu' trước.");
+    return;
+  }
+  document.getElementById("resultSection").style.display = "none";
+  document.getElementById("predictSection").style.display = "block";
+
+  const [day, month, year] = REAL_DATA.history[0].date.split("/").map(Number);
+  let nextDay = new Date(year, month - 1, day + 1);
+  let nextDayStr = `${String(nextDay.getDate()).padStart(2, '0')}/${String(nextDay.getMonth() + 1).padStart(2, '0')}/${nextDay.getFullYear()}`;
+  let titleBox = document.getElementById("predictTitle");
+  if (titleBox) titleBox.innerHTML = `🎯 KẾT QUẢ DỰ ĐOÁN NGÀY: ${nextDayStr}`;
+
+  ["top1LoBox", "top23LoBox", "cang3LoBox", "cang4LoBox",
+   "top1DeBox", "top23DeBox", "dan4DeBox", "dan10DeBox", "dan20DeBox", "dan36DeBox",
+   "dan48DeBox", "dan52DeBox", "dan64DeBox",
+   "cang3DeBox", "cang4DeBox"].forEach(id => {
+    let el = document.getElementById(id);
+    if (el) el.innerHTML = `<span style="color:#8b5cf6; font-size:14px; font-weight:bold;">Đang huấn luyện & tính điểm... ⭐</span>`;
+  });
+
+  setTimeout(() => { runDynamicAnalysis(); }, 100);
+}
