@@ -1,4 +1,7 @@
+const GAS_GEMINI_URL = "https://script.google.com/macros/s/AKfycbzydeDbnSzCh8nWfqhrb5ru5N4PBpZJfdjIchZfx2UCKDCQYiIpdU8N9LH4L5cpwcUn7Q/exec";
 let REAL_DATA = { history: [] };
+let ML_SCORES = null;
+
 const BONG_DUONG = {'0':'5','1':'6','2':'7','3':'8','4':'9','5':'0','6':'1','7':'2','8':'3','9':'4'};
 const BONG_AM = {'0':'7','1':'4','2':'9','3':'6','4':'1','5':'8','6':'3','7':'0','8':'5','9':'2'};
 
@@ -115,9 +118,17 @@ async function handleFetchData() {
     if (processedHistory.length === 0) throw new Error("Không thể trích xuất dữ liệu xổ số từ HTML tĩnh.");
 
     REAL_DATA.history = processedHistory;
-    let actualDate = REAL_DATA.history[0].date;
 
-    let msg = `✅ Đã load trực tiếp ${REAL_DATA.history.length} ngày từ GitHub!`;
+    // Tải thêm điểm xác suất từ mô hình Machine Learning Python (nếu có)
+    try {
+      let mlRes = await fetch(`ml_predict_${regCode}.json?t=${Date.now()}`);
+      ML_SCORES = mlRes.ok ? (await mlRes.json()).ml_scores : null;
+    } catch {
+      ML_SCORES = null;
+    }
+
+    let actualDate = REAL_DATA.history[0].date;
+    let msg = `✅ Đã load trực tiếp ${REAL_DATA.history.length} ngày từ GitHub${ML_SCORES ? ' (+ Dữ liệu ML Python)' : ''}!`;
     if (actualDate !== targetDateStr) {
       msg = `⚠️ Đã lùi mốc từ ${targetDateStr} về ${actualDate} vì đài chưa quay.`;
     }
@@ -178,12 +189,6 @@ function computeMatrix(str1, str2) {
   return `${Math.floor(dot / 10) % 10}${dot % 10}`;
 }
 
-function getDigitAt(dayData, prizeIdx, charIdx) {
-  if (!dayData || !dayData.prizes || !dayData.prizes[prizeIdx]) return null;
-  let prizeStr = dayData.prizes[prizeIdx].toString();
-  return charIdx < prizeStr.length ? prizeStr[charIdx] : null;
-}
-
 function getBong(numStr, type) {
   if (!numStr || numStr.length !== 2) return "00";
   let bmap = type === 'duong' ? BONG_DUONG : BONG_AM;
@@ -210,7 +215,27 @@ function normalizeScores(scoresDict) {
 }
 
 // =========================================================================
-// LÕI THUẬT TOÁN ENSEMBLE + ML (CHẠY ĐƯỢC CHO CẢ DỰ ĐOÁN & BACKTEST)
+// TỰ HỌC TRỌNG SỐ ĐỘNG THEO PHONG ĐỘ 7 NGÀY GẦN NHẤT
+// =========================================================================
+function calcDynamicWeights(subDicts, history, isDe = false) {
+  let hits = subDicts.map(() => 1);
+  let days = Math.min(7, history.length - 10);
+
+  for (let d = 1; d <= days; d++) {
+    let actualSet = new Set(history[d - 1].prizes.filter(p => p && p.length >= 2).map(p => p.slice(-2)));
+    let actualDe = (history[d - 1].prizes[0] || "").slice(-2);
+
+    subDicts.forEach((dict, idx) => {
+      let top = Object.entries(dict).sort((a, b) => b[1] - a[1]).slice(0, isDe ? 20 : 5).map(x => x[0]);
+      if (isDe ? top.includes(actualDe) : top.some(n => actualSet.has(n))) hits[idx] += 2;
+    });
+  }
+  let sum = hits.reduce((a, b) => a + b, 0);
+  return hits.map(h => h / sum);
+}
+
+// =========================================================================
+// LÕI THUẬT TOÁN ENSEMBLE ĐỘNG + GỘP ML PYTHON
 // =========================================================================
 function computeEnsembleForOffset(history, offset = 0) {
   const subHist = history.slice(offset);
@@ -221,7 +246,6 @@ function computeEnsembleForOffset(history, offset = 0) {
   });
   const deByDay = subHist.map(day => (day.prizes && day.prizes[0] && day.prizes[0].length >= 2) ? day.prizes[0].slice(-2) : "");
 
-  // Các từ điển điểm thành phần riêng biệt để chuẩn hóa Z-Score
   let sLo_Decay = initDict(), sLo_CoOccur = initDict(), sLo_NB = initDict(), sLo_Gap = initDict(), sLo_Bridge = initDict();
   let sDe_Decay = initDict(), sDe_Markov = initDict(), sDe_Intersect = initDict(), sDe_Classic = initDict();
 
@@ -263,7 +287,7 @@ function computeEnsembleForOffset(history, offset = 0) {
     }
   });
 
-  // 3. PHÂN LOẠI NAIVE BAYES THEO ĐẶC TRƯNG (Lô rơi, Tần suất 7 ngày, Độ gan)
+  // 3. PHÂN LOẠI NAIVE BAYES
   let hitStats = { total: 1, f1: [1, 1], f2: [1, 1, 1], f3: [1, 1, 1] };
   let missStats = { total: 1, f1: [1, 1], f2: [1, 1, 1], f3: [1, 1, 1] };
 
@@ -299,7 +323,7 @@ function computeEnsembleForOffset(history, offset = 0) {
     sLo_NB[nStr] = pHit / (pHit + pMiss + 1e-9);
   }
 
-  // 4. PHÂN TÍCH LÔ GAN & NHỊP RƠI (GAP ANALYSIS)
+  // 4. PHÂN TÍCH LÔ GAN & NHỊP RƠI
   for (let i = 0; i < 100; i++) {
     let nStr = i.toString().padStart(2, '0');
     let appearDays = [];
@@ -330,7 +354,7 @@ function computeEnsembleForOffset(history, offset = 0) {
     let nStr = i.toString().padStart(2, '0');
     let d1 = parseInt(nStr[0]), d2 = parseInt(nStr[1]), sm = getSum(nStr), bo = getBo(nStr);
     let base = touchScore[d1] + touchScore[d2] + sumScore[sm] * 1.5 + (boScore[bo] || 0) * 1.2;
-    if ((topTouches.has(d1) || topTouches.has(d2)) && topSums.has(sm)) base += 3.0; // Thưởng vùng giao thoa
+    if ((topTouches.has(d1) || topTouches.has(d2)) && topSums.has(sm)) base += 3.0;
     sDe_Intersect[nStr] = base;
   }
 
@@ -376,15 +400,22 @@ function computeEnsembleForOffset(history, offset = 0) {
     }
   }
 
-  // 7. CHUẨN HÓA Z-SCORE & GỘP ENSEMBLE STACKING
-  let zLo1 = toZScore(sLo_Decay), zLo2 = toZScore(sLo_CoOccur), zLo3 = toZScore(sLo_NB), zLo4 = toZScore(sLo_Gap), zLo5 = toZScore(sLo_Bridge);
-  let zDe1 = toZScore(sDe_Decay), zDe2 = toZScore(sDe_Markov), zDe3 = toZScore(sDe_Intersect), zDe4 = toZScore(sDe_Classic);
+  // 7. CHUẨN HÓA Z-SCORE + TRỌNG SỐ ĐỘNG + GỘP ML PYTHON
+  let zLoArr = [toZScore(sLo_Decay), toZScore(sLo_CoOccur), toZScore(sLo_NB), toZScore(sLo_Gap), toZScore(sLo_Bridge)];
+  let zDeArr = [toZScore(sDe_Decay), toZScore(sDe_Markov), toZScore(sDe_Intersect), toZScore(sDe_Classic)];
+
+  let wLo = offset === 0 ? calcDynamicWeights(zLoArr, history, false) : [0.25, 0.25, 0.20, 0.15, 0.15];
+  let wDe = offset === 0 ? calcDynamicWeights(zDeArr, history, true) : [0.15, 0.25, 0.35, 0.25];
+  let zML = (offset === 0 && ML_SCORES) ? toZScore(ML_SCORES) : null;
 
   let finalLo = {}, finalDe = {};
   for (let i = 0; i < 100; i++) {
     let k = i.toString().padStart(2, '0');
-    finalLo[k] = 0.25 * zLo1[k] + 0.25 * zLo2[k] + 0.20 * zLo3[k] + 0.15 * zLo4[k] + 0.15 * zLo5[k];
-    finalDe[k] = 0.15 * zDe1[k] + 0.25 * zDe2[k] + 0.35 * zDe3[k] + 0.25 * zDe4[k];
+    let ensLo = zLoArr.reduce((acc, z, idx) => acc + wLo[idx] * z[k], 0);
+    let ensDe = zDeArr.reduce((acc, z, idx) => acc + wDe[idx] * z[k], 0);
+
+    finalLo[k] = zML ? (0.7 * ensLo + 0.3 * zML[k]) : ensLo;
+    finalDe[k] = zML ? (0.7 * ensDe + 0.3 * zML[k]) : ensDe;
   }
 
   return { sortedLo: normalizeScores(finalLo), sortedDe: normalizeScores(finalDe) };
@@ -398,7 +429,7 @@ function runDynamicAnalysis() {
       return;
     }
 
-    // CHẠY BACKTEST 7 NGÀY GẦN NHẤT ĐỂ KIỂM CHỨNG THỰC TẾ
+    // CHẠY BACKTEST 7 NGÀY GẦN NHẤT
     let btDays = Math.min(7, history.length - 10);
     let hitLoTop3 = 0, hitDe36 = 0, hitDe64 = 0;
     for (let d = 1; d <= btDays; d++) {
@@ -412,7 +443,6 @@ function runDynamicAnalysis() {
       if (btRes.sortedDe.slice(0, 64).some(x => x.num === actualDe)) hitDe64++;
     }
 
-    // Hiển thị thanh thống kê Backtest ngay dưới tiêu đề dự đoán
     let btBox = document.getElementById("backtestStatsBox");
     if (!btBox) {
       btBox = document.createElement("div");
@@ -428,7 +458,7 @@ function runDynamicAnalysis() {
       <span>Dàn 64 Đề: <b style="color:#c92a2a;">${hitDe64}/${btDays} ngày</b></span>
     `;
 
-    // CHẠY DỰ ĐOÁN CHÍNH THỨC CHO NGÀY MAI (offset = 0)
+    // CHẠY DỰ ĐOÁN CHÍNH THỨC CHO NGÀY MAI
     const { sortedLo, sortedDe } = computeEnsembleForOffset(history, 0);
 
     const getScoreHtml = (item, badgeClass) => `
@@ -468,6 +498,43 @@ function runDynamicAnalysis() {
     document.getElementById("cang4LoBox").innerHTML = renderCang(finalCang4);
     document.getElementById("cang3DeBox").innerHTML = renderCang(finalCang3);
     document.getElementById("cang4DeBox").innerHTML = renderCang(finalCang4);
+
+    // KHU VỰC NÚT BẤM & PHÂN TÍCH ĐA CHIỀU GEMINI AI
+    let aiBox = document.getElementById("geminiAiBox");
+    if (!aiBox) {
+      aiBox = document.createElement("div");
+      aiBox.id = "geminiAiBox";
+      aiBox.style.cssText = "margin-top:18px; padding:14px; border-radius:8px; background:#f8fafc; border:2px solid #8b5cf6;";
+      document.getElementById("predictSection").appendChild(aiBox);
+    }
+    aiBox.innerHTML = `
+      <button id="btnAskGemini" style="width:100%; padding:12px; background:#7c3aed; color:#fff; font-weight:bold; border:none; border-radius:6px; cursor:pointer; font-size:1rem;">
+        🤖 PHÂN TÍCH ĐA CHIỀU BẰNG GEMINI AI ${ML_SCORES ? '(Đã gộp ML Python)' : ''}
+      </button>
+      <div id="geminiOutput" style="margin-top:12px; white-space:pre-wrap; line-height:1.6; color:#1e293b; font-size:0.95rem;"></div>
+    `;
+
+    document.getElementById("btnAskGemini").onclick = async () => {
+      const out = document.getElementById("geminiOutput");
+      out.innerHTML = "⏳ Gemini AI đang tổng hợp và phản biện đa chiều...";
+      try {
+        const payload = {
+          region: document.getElementById("regionSelect").value.toUpperCase(),
+          date: document.getElementById("predictTitle")?.textContent || "",
+          backtest: `Top 3 Lô: ${hitLoTop3}/${btDays}, Dàn 36 Đề: ${hitDe36}/${btDays}`,
+          topLo: sortedLo.slice(0, 15).map(x => `${x.num}(${x.score}đ)`),
+          topDe: sortedDe.slice(0, 20).map(x => `${x.num}(${x.score}đ)`)
+        };
+        const res = await fetch(GAS_GEMINI_URL, {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        out.innerHTML = data.ok ? data.analysis : `⚠️ Lỗi AI: ${data.error}`;
+      } catch (e) {
+        out.innerHTML = `⚠️ Không kết nối được Gemini: ${e.message}`;
+      }
+    };
 
   } catch (error) {
     document.getElementById("predictSection").innerHTML = `
